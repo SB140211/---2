@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import sys
 
@@ -24,8 +25,9 @@ from aiogram.types import (
     Message,
     ReplyParameters,
 )
-from config import TOKEN, media
+from config import IDLE_TIMEOUT_MIN, TOKEN, media
 from game import Game, callback
+from idle import IdleTimer, run_watchdog
 from story import NODES, check
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -35,6 +37,8 @@ router = Router()
 games: dict[int, Game] = {}
 # file_id уже загруженных картинок: повторная отправка не тратит трафик
 photo_cache: dict[str, str] = {}
+# сторож простоя: создаётся в main(), обработчики его только «трогают»
+timer = IdleTimer(timeout=IDLE_TIMEOUT_MIN * 60)
 
 INTRO = (
     "🧨 <b>«ЖЕЛЕЗНЫЙ ДЕД»</b>\n\n"
@@ -98,16 +102,57 @@ async def send_scene(message: Message, bot: Bot, node_key: str, game: Game) -> N
             log.warning("звук %s не отправился: %s", node.audio, exc)
 
 
+def touch(chat_id: int | None = None) -> None:
+    """Любой апдейт считается активностью и продлевает жизнь бота."""
+    timer.touch(chat_id)
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, bot: Bot) -> None:
+    touch(message.chat.id)
     game_of(message.from_user.id).restart()
-    await message.answer(INTRO, reply_markup=InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="▶️ Начать квест", callback_data="go:start:0")]]
-    ))
+    await message.answer(
+        INTRO,
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text="▶️ Начать квест", callback_data="go:start:0")]]
+        ),
+    )
+
+
+@router.message(Command("ping"))
+async def cmd_ping(message: Message) -> None:
+    touch(message.chat.id)
+    await message.answer(
+        "🏓 <b>Понг!</b> Я работаю.\n\n"
+        f"⏳ Выключусь, если меня не трогать "
+        f"{format_left(timer.remaining())}.\n"
+        f"🕒 Работаю без перезапуска {format_left(timer.uptime())}."
+    )
+
+
+@router.message(Command("uptime"))
+async def cmd_uptime(message: Message) -> None:
+    touch(message.chat.id)
+    await message.answer(
+        f"🕒 Работаю {format_left(timer.uptime())}.\n"
+        f"⏳ До выключения: {format_left(timer.remaining())}."
+    )
+
+
+def format_left(seconds: float) -> str:
+    total = int(max(0, seconds))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours} ч {minutes} мин"
+    if minutes:
+        return f"{minutes} мин {secs} с"
+    return f"{secs} с"
 
 
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
+    touch(message.chat.id)
     await message.answer(
         "<b>Как играть</b>\n\n"
         "Нажимай кнопки под сообщениями. Ничего писать не нужно.\n\n"
@@ -116,12 +161,17 @@ async def cmd_help(message: Message) -> None:
         "<b>Команды:</b>\n"
         "/start — начать заново\n"
         "/help — эта справка\n"
-        "/credits — откуда взялись фото и звуки"
+        "/credits — откуда взялись фото и звуки\n"
+        "/ping — проверить, что бот жив\n"
+        "/uptime — сколько бот работает\n\n"
+        f"<i>Бот выключается, если его не трогать "
+        f"{format_left(timer.timeout)}.</i>"
     )
 
 
 @router.message(Command("credits"))
 async def cmd_credits(message: Message) -> None:
+    touch(message.chat.id)
     await message.answer(
         "📷 Все фото и звуки взяты с сайта Wikimedia Commons. "
         "У них свободные лицензии, ими можно пользоваться бесплатно.\n\n"
@@ -133,6 +183,7 @@ async def cmd_credits(message: Message) -> None:
 
 @router.callback_query(F.data == "restart")
 async def on_restart(call: CallbackQuery, bot: Bot) -> None:
+    touch(call.message.chat.id)
     game_of(call.from_user.id).restart()
     await call.answer("Новая игра")
     try:
@@ -144,6 +195,7 @@ async def on_restart(call: CallbackQuery, bot: Bot) -> None:
 
 @router.callback_query(F.data.startswith("go:"))
 async def on_go(call: CallbackQuery, bot: Bot) -> None:
+    touch(call.message.chat.id)
     parts = call.data.split(":")
     if len(parts) != 3:
         await call.answer("Кнопка устарела, начни заново: /start", show_alert=True)
@@ -164,7 +216,24 @@ async def on_go(call: CallbackQuery, bot: Bot) -> None:
     await send_scene(call.message, bot, node_key, game)
 
 
-async def main() -> None:
+async def go_idle(bot: Bot, dp: Dispatcher) -> None:
+    """Срабатывает по таймеру: предупреждает игрока и гасит поллинг."""
+    log.info("Простой дольше %s — выключаюсь", format_left(timer.timeout))
+    if timer.last_chat_id is not None:
+        with contextlib.suppress(Exception):
+            await bot.send_message(
+                timer.last_chat_id,
+                "💤 <b>Бот выключился.</b>\n\n"
+                f"Меня не трогали {format_left(timer.timeout)}.\n"
+                "Запусти его снова командой <code>python bot/main.py</code> — "
+                "и напиши /start.",
+            )
+    with contextlib.suppress(RuntimeError):
+        await dp.stop_polling()
+
+
+async def run() -> None:
+    """Запускает бота со сторожем простоя."""
     if not TOKEN:
         raise SystemExit("Нет токена: положи BOT_TOKEN=... в файл .env рядом с ботом")
 
@@ -172,18 +241,44 @@ async def main() -> None:
     if problems:
         raise SystemExit("Сценарий сломан:\n  " + "\n  ".join(problems))
 
+    timeout = IDLE_TIMEOUT_MIN * 60
+    timer.timeout = timeout
+    timer.touch()
+
     bot = Bot(TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
     dp.include_router(router)
     log.info("Бот запущен")
+
+    watchdog: asyncio.Task | None = None
+    if timeout > 0:
+        watchdog = asyncio.create_task(run_watchdog(timer, lambda: go_idle(bot, dp)))
+        log.info(
+            "Сторож простоя включён: выключение через %s без апдейтов "
+            "(любое сообщение, кнопка или /ping продлевают работу)",
+            format_left(timeout),
+        )
+    else:
+        log.info("Сторож простоя выключен (IDLE_TIMEOUT_MIN=0) — бот работает постоянно")
+
     await bot.delete_webhook(drop_pending_updates=True)
-    await dp.start_polling(bot)
+    try:
+        await dp.start_polling(bot)
+    finally:
+        if watchdog:
+            watchdog.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watchdog
+        await bot.session.close()
+    if watchdog and timer.remaining() <= 0:
+        log.info("Бот выключен сторожем простоя — процесс завершается")
 
 
 if __name__ == "__main__":
     try:
-        asyncio.run(main())
+        asyncio.run(run())
     except (KeyboardInterrupt, SystemExit) as exc:
-        if str(exc):
-            print(exc)
-        sys.exit(1)
+        message = str(exc)
+        if message:
+            print(message)
+            sys.exit(1)

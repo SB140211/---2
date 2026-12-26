@@ -21,6 +21,11 @@ except ImportError:  # pragma: no cover
 
 TOKEN = os.getenv("BOT_TOKEN", "").strip()
 
+# Через сколько минут без единого апдейта бот выключается.
+# Любое сообщение, нажатие кнопки или /ping сбрасывает таймер.
+# 0 (или отрицательное число) — сторож выключен, бот работает бесконечно.
+IDLE_TIMEOUT_MIN = float(os.getenv("IDLE_TIMEOUT_MIN", "15"))
+
 
 def media(name: str | None) -> Path | None:
     """Путь к файлу медиа или None, если файла нет (бот тогда работает без него)."""
