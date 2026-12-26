@@ -13,4 +13,8 @@
 | `heartbeat.ogg` | ezwa | Public domain | https://commons.wikimedia.org/wiki/File:Heartbeat_mitral_valve_150_bpm.ogg |
 | `metal.ogg` | Camshaft64 | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:Metal_Clanging_Noises.ogg |
 
+Звуки перекодированы в OGG/Opus mono — это формат голосовых сообщений Telegram,
+поэтому они запускаются автоматически, без нажатия кнопки «play».
+Картинки уменьшены до 1280 px по ширине.
+
 Пересобрать всё заново: `python tools/fetch_assets.py`

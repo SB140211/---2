@@ -120,6 +120,11 @@ def ffmpeg() -> str | None:
 
 
 def trim(source: Path, dest: Path, seconds: int) -> bool:
+    """Обрезает звук и перекодирует в OGG/Opus mono — формат голосовых Telegram.
+
+    Именно голосовые сообщения (sendVoice) Telegram включает автоматически;
+    обычный аудиофайл игроку пришлось бы запускать вручную.
+    """
     exe = ffmpeg()
     if not exe:
         print("    ffmpeg не найден — звук копируется без обработки")
@@ -130,7 +135,9 @@ def trim(source: Path, dest: Path, seconds: int) -> bool:
     cmd = [
         exe, "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(source), "-t", str(seconds),
-        "-af", filters, "-c:a", "libvorbis", "-q:a", "3", str(dest),
+        "-af", filters,
+        "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "48k",
+        str(dest),
     ]
     return subprocess.run(cmd, capture_output=True).returncode == 0
 

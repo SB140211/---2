@@ -26,12 +26,15 @@ from story import NODES  # noqa: E402
 class FakeBot:
     def __init__(self) -> None:
         self.audio_sent: list[str] = []
+        self.audio_replies: list[int | None] = []
         self.fail_audio = False
 
-    async def send_audio(self, chat_id, document, **kwargs):
+    async def send_voice(self, chat_id, voice, **kwargs):
         if self.fail_audio:
             raise RuntimeError("telegram отклонил файл")
-        self.audio_sent.append(Path(document.path).name)
+        reply = kwargs.get("reply_parameters")
+        self.audio_sent.append(Path(voice.path).name)
+        self.audio_replies.append(getattr(reply, "message_id", None))
         return SimpleNamespace(message_id=0)
 
 
@@ -158,6 +161,13 @@ async def run() -> int:
             assert entry["text"], "пустая подпись под фото"
             name = entry["file"].removeprefix("cached:")
             assert media(name), f"нет файла {name}"
+
+    # звук приходит ответом на сообщение сцены — одним блоком с фото
+    assert player.bot.audio_replies, "голосовые не отправлялись"
+    assert all(mid is not None for mid in player.bot.audio_replies), (
+        f"звук ушёл отдельным сообщением: {player.bot.audio_replies}"
+    )
+    assert len(player.bot.audio_replies) == len(player.bot.audio_sent)
 
     # перезапуск очищает флаги: restart сразу присылает первую сцену
     player = await play(True, True)

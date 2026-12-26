@@ -22,6 +22,7 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
+    ReplyParameters,
 )
 from config import TOKEN, media
 from game import Game, callback
@@ -67,30 +68,34 @@ def keyboard(node_key: str) -> InlineKeyboardMarkup:
 
 async def send_scene(message: Message, bot: Bot, node_key: str, game: Game) -> None:
     node = NODES[node_key]
+    text = game.render_ending() if Game.is_ending(node_key) else node.text
+    markup = keyboard(node_key)
+
+    # Сначала сцена: фото с подписью и кнопками (или просто текст).
+    # Telegram не умеет прикреплять звук к сообщению с картинкой, поэтому
+    # звук отправляется ответом на это сообщение — визуально один блок.
+    image = media(node.image)
+    if image and node.image in photo_cache:
+        sent = await message.answer_photo(photo_cache[node.image], caption=text, reply_markup=markup)
+    elif image:
+        sent = await message.answer_photo(FSInputFile(image), caption=text, reply_markup=markup)
+        if sent.photo:
+            photo_cache[node.image] = sent.photo[-1].file_id
+    else:
+        sent = await message.answer(text, reply_markup=markup)
 
     audio_path = media(node.audio)
     if audio_path:
+        # голосовое сообщение (OGG/Opus) Telegram проигрывает сразу,
+        # обычный аудиофайл пришлось бы открывать вручную
         try:
-            await bot.send_audio(message.chat.id, FSInputFile(audio_path))
+            await bot.send_voice(
+                message.chat.id,
+                FSInputFile(audio_path),
+                reply_parameters=ReplyParameters(message_id=sent.message_id),
+            )
         except Exception as exc:  # noqa: BLE001
-            log.warning("аудио %s не отправилось: %s", node.audio, exc)
-
-    text = game.render_ending() if Game.is_ending(node_key) else node.text
-
-    image = media(node.image)
-    if image and node.image in photo_cache:
-        await message.answer_photo(
-            photo_cache[node.image], caption=text, reply_markup=keyboard(node_key)
-        )
-        return
-    if image:
-        sent = await message.answer_photo(
-            FSInputFile(image), caption=text, reply_markup=keyboard(node_key)
-        )
-        if sent.photo:
-            photo_cache[node.image] = sent.photo[-1].file_id
-        return
-    await message.answer(text, reply_markup=keyboard(node_key))
+            log.warning("звук %s не отправился: %s", node.audio, exc)
 
 
 @router.message(CommandStart())
