@@ -1,0 +1,18 @@
+# секреты — никогда не публиковать
+.env
+*.session
+*.session-journal
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# редакторы и ОС
+.vscode/
+.idea/
+.qodo/
+Thumbs.db
+desktop.ini
