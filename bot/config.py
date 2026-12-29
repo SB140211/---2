@@ -56,6 +56,13 @@ try:
 except ValueError:
     IDLE_TIMEOUT_MIN = 15.0
 
+# Как часто пинговать собственный /health в webhook-режиме, чтобы бесплатный
+# Render не уснул (он засыпает после ~15 минут без запросов). 0 — выключить.
+try:
+    KEEPALIVE_MIN = float(_env("KEEPALIVE_MIN", "10"))
+except ValueError:
+    KEEPALIVE_MIN = 10.0
+
 
 def media(name: str | None) -> Path | None:
     """Путь к файлу медиа или None, если файла нет (бот тогда работает без него)."""

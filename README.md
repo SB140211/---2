@@ -79,6 +79,20 @@ webhook не отвечает; поэтому после «пробуждени�
 Build Command: `pip install -r requirements.txt`,
 Start Command: `python -m bot.main`, Health Check Path: `/health`.
 
+### Чтобы сервис не засыпал
+
+Бесплатный Render засыпает после ~15 минут без входящих запросов. В проекте
+два механизма, которые этого не дают:
+
+1. **Внутренний keep-alive** — бот сам раз в 10 минут запрашивает свой `/health`
+   (настраивается `KEEPALIVE_MIN`, по умолчанию 10; `0` — выключить).
+2. **Внешний пинг через GitHub Actions** — `.github/workflows/keepalive.yml`
+   раз в 10 минут дергает `APP_URL/health`. Включите: Settings → Secrets and
+   variables → Actions → Variables → новая переменная `APP_URL` =
+   `https://<ваш-сервис>.onrender.com`.
+
+Если оба механизма не сработали (сервис всё равно уснул) — см. раздел выше.
+
 ### Webhook после каждого пробуждения
 
 Render засыпает, и адрес webhook в Telegram становится «мёртвым». Чтобы не
@@ -155,6 +169,7 @@ python tools/check_story.py     # граф сцен и тексты всех ч�
 python tools/test_bot_flow.py   # прогон всех ветвей через хэндлеры бота на заглушках
 python tools/test_idle.py       # сторож простоя: отсчёт, пинг, выключение
 python tools/test_webhook.py    # HTTP-сервер: health-check, секрет, приём апдейта
+python tools/test_keepalive.py  # keep-alive: регулярный пинг /health
 ```
 
 Второй скрипт проверяет то, что первый не видит: сборку клавиатур, порядок экранов,

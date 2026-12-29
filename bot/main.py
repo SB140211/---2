@@ -36,9 +36,18 @@ from aiogram.types import (
     Message,
     ReplyParameters,
 )
-from aiohttp import web
+from aiohttp import ClientSession, ClientTimeout, web
 
-from config import HOST, IDLE_TIMEOUT_MIN, PORT, TOKEN, WEBHOOK_SECRET, WEBHOOK_URL, media
+from config import (
+    HOST,
+    IDLE_TIMEOUT_MIN,
+    KEEPALIVE_MIN,
+    PORT,
+    TOKEN,
+    WEBHOOK_SECRET,
+    WEBHOOK_URL,
+    media,
+)
 from game import Game, callback
 from idle import IdleTimer, run_watchdog
 from story import NODES, check
@@ -275,6 +284,20 @@ async def run_polling(bot: Bot, dp: Dispatcher) -> None:
         log.info("Бот выключен сторожем простоя — процесс завершается")
 
 
+async def keepalive_loop(url: str, interval: float) -> None:
+    """Пингует собственный /health, чтобы Render не считал сервис простаивающим."""
+    log.info("Keep-alive включён: %s каждые %s", url, format_left(interval))
+    timeout = ClientTimeout(total=15)
+    async with ClientSession(timeout=timeout) as session:
+        while True:
+            try:
+                async with session.get(url) as resp:
+                    log.info("Keep-alive %s -> %s", url, resp.status)
+            except Exception as exc:  # noqa: BLE001 — пинги не должны ронять бота
+                log.warning("Keep-alive не удался: %s", exc)
+            await asyncio.sleep(interval)
+
+
 async def run_webhook(bot: Bot, dp: Dispatcher) -> None:
     """Режим хостинга (Render): бот принимает апдейты по HTTP."""
     webhook_path = "/webhook"
@@ -298,9 +321,21 @@ async def run_webhook(bot: Bot, dp: Dispatcher) -> None:
     )
     log.info("Бот запущен через webhook: %s", url)
 
+    keepalive: asyncio.Task | None = None
+    if KEEPALIVE_MIN > 0:
+        keepalive = asyncio.create_task(
+            keepalive_loop(WEBHOOK_URL + "/health", KEEPALIVE_MIN * 60)
+        )
+    else:
+        log.info("Keep-alive выключен (KEEPALIVE_MIN=0)")
+
     try:
         await asyncio.Event().wait()
     finally:
+        if keepalive:
+            keepalive.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await keepalive
         with contextlib.suppress(Exception):
             await bot.delete_webhook()
         await runner.cleanup()
