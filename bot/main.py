@@ -298,6 +298,29 @@ async def keepalive_loop(url: str, interval: float) -> None:
             await asyncio.sleep(interval)
 
 
+async def register_webhook(bot: Bot, url: str) -> None:
+    """Устанавливает webhook с повторами: Telegram может временно не резолвить хост."""
+    delay = 5.0
+    while True:
+        try:
+            await bot.set_webhook(
+                url,
+                secret_token=WEBHOOK_SECRET or None,
+                drop_pending_updates=True,
+            )
+            log.info("Бот запущен через webhook: %s", url)
+            return
+        except Exception as exc:  # noqa: BLE001 — не даём процессу упасть
+            log.warning(
+                "Не удалось установить webhook %s: %s; повтор через %s с",
+                url,
+                exc,
+                int(delay),
+            )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60.0)
+
+
 async def run_webhook(bot: Bot, dp: Dispatcher) -> None:
     """Режим хостинга (Render): бот принимает апдейты по HTTP."""
     webhook_path = "/webhook"
@@ -314,12 +337,7 @@ async def run_webhook(bot: Bot, dp: Dispatcher) -> None:
     await site.start()
     log.info("HTTP-сервер слушает %s:%s", HOST, PORT)
 
-    await bot.set_webhook(
-        url,
-        secret_token=WEBHOOK_SECRET or None,
-        drop_pending_updates=True,
-    )
-    log.info("Бот запущен через webhook: %s", url)
+    registration = asyncio.create_task(register_webhook(bot, url))
 
     keepalive: asyncio.Task | None = None
     if KEEPALIVE_MIN > 0:
@@ -332,6 +350,9 @@ async def run_webhook(bot: Bot, dp: Dispatcher) -> None:
     try:
         await asyncio.Event().wait()
     finally:
+        registration.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await registration
         if keepalive:
             keepalive.cancel()
             with contextlib.suppress(asyncio.CancelledError):
