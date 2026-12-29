@@ -70,7 +70,13 @@ INTRO = (
     "Мир кончился три года назад. В дом престарелых пришли грабители. "
     "Спасти всех можешь только ты, потому что только ты сильный.\n\n"
     "🎮 <b>Как играть:</b> просто нажимай кнопки под сообщением. "
-    "В игре два выбора и четыре концовки. Прохождение займёт 2–3 минуты.\n\n"
+    "Прохождение займёт около 12 минут.\n\n"
+    "<b>Механики:</b>\n"
+    "❤️ Здоровье и 🧠 память меняются от решений; при нуле здоровья — финал.\n"
+    "⏳ Время до прихода грабителей идёт на каждом экране.\n"
+    "🎒 Предметы из инвентаря открывают новые кнопки.\n"
+    "♟ Шахматная задача и ловушка из троса и гантели.\n"
+    "🏁 Всего 7 концовок.\n\n"
     "Жми «Начать квест»."
 )
 
@@ -82,11 +88,15 @@ def game_of(user_id: int) -> Game:
     return game
 
 
-def keyboard(node_key: str) -> InlineKeyboardMarkup:
-    """Кнопки перехода; в финале добавляется кнопка нового прохождения."""
+def keyboard(node_key: str, game: Game) -> InlineKeyboardMarkup:
+    """Кнопки перехода; в финале добавляется кнопка нового прохождения.
+
+    Кнопки с needs показываются, только если предмет есть в инвентаре.
+    """
     rows = [
         [InlineKeyboardButton(text=button.label, callback_data=callback(button.target, i))]
         for i, button in enumerate(NODES[node_key].buttons)
+        if not button.needs or button.needs in game.items
     ]
     if Game.is_ending(node_key):
         rows.append([InlineKeyboardButton(text="🔁 Пройти заново", callback_data="restart")])
@@ -96,7 +106,8 @@ def keyboard(node_key: str) -> InlineKeyboardMarkup:
 async def send_scene(message: Message, bot: Bot, node_key: str, game: Game) -> None:
     node = NODES[node_key]
     text = game.render_ending() if Game.is_ending(node_key) else node.text
-    markup = keyboard(node_key)
+    text = f"{text}\n\n<i>{game.status()}</i>"
+    markup = keyboard(node_key, game)
 
     # Сначала сцена: фото с подписью и кнопками (или просто текст).
     # Telegram не умеет прикреплять звук к сообщению с картинкой, поэтому
@@ -179,10 +190,16 @@ async def cmd_help(message: Message) -> None:
     await message.answer(
         "<b>Как играть</b>\n\n"
         "Нажимай кнопки под сообщениями. Ничего писать не нужно.\n\n"
-        "В игре два выбора. Каждый выбор меняет финал. "
-        "Всего четыре разных финала — попробуй пройти несколько раз.\n\n"
+        "❤️ Здоровье и 🧠 память меняются от решений. "
+        "Кончится здоровье — сразу финал.\n"
+        "⏳ Время до прихода грабителей тает на каждом экране — не мешкай.\n"
+        "🎒 Найденные предметы открывают новые кнопки: ключ, трос, гантель.\n"
+        "♟ У Мирона можно решить шахматную задачу.\n\n"
+        "Всего 7 разных финалов — попробуй пройти несколько раз."
+        "\n\n"
         "<b>Команды:</b>\n"
         "/start — начать заново\n"
+        "/status — здоровье, память, время и инвентарь\n"
         "/help — эта справка\n"
         "/credits — откуда взялись фото и звуки\n"
         "/ping — проверить, что бот жив\n"
@@ -190,6 +207,13 @@ async def cmd_help(message: Message) -> None:
         f"<i>Бот выключается, если его не трогать "
         f"{format_left(timer.timeout)}.</i>"
     )
+
+
+@router.message(Command("status"))
+async def cmd_status(message: Message) -> None:
+    touch(message.chat.id)
+    game = game_of(message.from_user.id)
+    await message.answer(f"<b>Твоё состояние</b>\n\n<i>{game.status()}</i>")
 
 
 @router.message(Command("credits"))
@@ -235,7 +259,7 @@ async def on_go(call: CallbackQuery, bot: Bot) -> None:
         await call.message.edit_reply_markup(reply_markup=None)
     except Exception:  # noqa: BLE001
         pass
-    game.step(node_key)
+    node_key = game.step(node_key)
     await send_scene(call.message, bot, node_key, game)
 
 

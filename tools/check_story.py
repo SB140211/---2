@@ -1,4 +1,4 @@
-"""Проверка сценария и «прогон» всех четырёх прохождений без Telegram.
+"""Проверка сценария и «прогон» всех прохождений без Telegram.
 
 Запуск:  python tools/check_story.py
 """
@@ -15,17 +15,59 @@ sys.path.insert(0, str(ROOT))
 from game import ORDER, Game  # noqa: E402
 from story import NODES, check  # noqa: E402
 
+TO_DOOR = ["start", "memory", "inspect"]
+
+
+def path(first: str, final: str) -> list[str]:
+    """Короткий путь до выбора в финале (без ловушки)."""
+    return [
+        *TO_DOOR,
+        first,
+        "corridor",
+        "corridor_light",
+        "stairs",
+        "upper_hall",
+        "kitchen",
+        "hallway2",
+        "hall2",
+        "radio",
+        "trap_prep",
+        final,
+    ]
+
+
 PATHS = {
-    "force/open": ["start", "memory", "inspect", "scene_force", "door", "ending_open"],
-    "force/block": ["start", "memory", "inspect", "scene_force", "door", "ending_block"],
-    "mind/open": ["start", "memory", "inspect", "scene_mind", "door", "ending_open"],
-    "mind/block": ["start", "memory", "inspect", "scene_mind", "door", "ending_block"],
+    "force/open": path("scene_force", "ending_open"),
+    "force/block": path("scene_force", "ending_block"),
+    "mind/open": path("scene_mind", "ending_open"),
+    "mind/block": path("scene_mind", "ending_block"),
+    "trap": [
+        *TO_DOOR,
+        "scene_mind",
+        "corridor",
+        "corridor_light",
+        "stairs",
+        "upper_hall",
+        "kitchen",
+        "hallway2",
+        "shed",
+        "hall2",
+        "radio",
+        "trap_prep",
+        "trap_built",
+        "door",
+        "ending_block",
+    ],
 }
 
 
-def walk(game: Game, path: list[str]) -> str:
-    for node_key in path:
-        game.step(node_key)
+def walk(game: Game, route: list[str]) -> str:
+    for node_key in route:
+        shown = game.step(node_key)
+        if game.is_ending(shown):
+            if shown != node_key:
+                raise AssertionError(f"путь оборвался раньше: {shown}")
+            break
     return game.render_ending()
 
 
@@ -37,12 +79,13 @@ def main() -> int:
             print("  -", problem)
         return 1
 
-    for expected, path in PATHS.items():
+    total = len(ORDER)
+    for expected, route in PATHS.items():
         game = Game()
-        text = walk(game, path)
+        text = walk(game, route)
         title = text.split("\n", 1)[0]
         num = ORDER.index(expected) + 1
-        mark = "OK " if f"концовка {num} из 4" in text else "BAD"
+        mark = "OK " if f"концовка {num} из {total}" in text else "BAD"
         print(f"{mark} {expected:<12} {title}")
 
     # проверка всех кнопок: цель существует и текст не пустой (кроме финалов)

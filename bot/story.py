@@ -1,15 +1,23 @@
-﻿"""Сценарий квеста «Железный дед».
+"""Сценарий квеста «Железный дед».
 
 Данные без зависимостей от Telegram, чтобы сюжет можно было править
 и проверять отдельно от бота (см. tools/check_story.py).
 
-Тексты написаны простыми короткими фразами: игроку 12 лет, он должен
-понимать с первого прочтения, что происходит и что от него хотят.
+Механики:
+  * здоровье (hp), память и время до прихода грабителей (time) — меняются
+    при входе в сцену (поля Node.hp / memory / minutes);
+  * инвентарь — предметы попадают в Game.items (поле Node.item), а кнопки
+    с Button.needs показываются только если предмет есть;
+  * мини-игра — шахматная задача Мирона (правильный ход даёт память);
+  * ловушка — собранная из троса и гантели, открывает отдельную концовку.
 
 Граф:
     start -> memory -> inspect -[ВЫБОР 1]-> scene_force/scene_mind
-          -[ВЫБОР 2]-> ending_open/ending_block
-Итог считается по двум флагам: сила/голова и открыть/не пускать.
+          -> corridor -> corridor_light/corridor_dark -> stairs
+          -> upper_hall -> room_zoi/kitchen -> hallway2 -> shed/hall2
+          -> chess_intro/radio -> trap_prep -> trap_built/door
+          -> ending_open/ending_block
+Плюс две динамические концовки: по времени (timeout) и здоровью (collapse).
 """
 
 from __future__ import annotations
@@ -19,17 +27,30 @@ from dataclasses import dataclass
 HEART = "heartbeat.ogg"
 METAL = "metal.ogg"
 
-# флаги выборов
+# флаги выборов и предметы
 FORCE = "force"
 MIND = "mind"
 OPEN = "open"
 BLOCK = "block"
+TRAP = "trap"
+TIMEOUT = "timeout"
+COLLAPSE = "collapse"
+
+NOTEBOOK = "блокнот"
+FLASHLIGHT = "фонарик"
+KEY = "ключ"
+ROPE = "трос"
+DUMBBELL = "гантель"
+
+# концовки, которые включаются по состоянию (их нет в графе переходов)
+DYNAMIC_ENDINGS = frozenset({TIMEOUT, COLLAPSE})
 
 
 @dataclass(frozen=True)
 class Button:
     label: str
     target: str
+    needs: str | None = None
 
 
 @dataclass(frozen=True)
@@ -38,6 +59,10 @@ class Node:
     buttons: tuple[Button, ...] = ()
     image: str | None = None
     audio: str | None = None
+    item: str | None = None
+    hp: int = 0
+    memory: int = 0
+    minutes: int = 0
 
 
 NODES: dict[str, Node] = {
@@ -70,10 +95,12 @@ NODES: dict[str, Node] = {
             "<i>«Ты Григорий. Ты поднимал 180 кг.\n"
             "Ты вынес меня из пожара.\n"
             "И ты опять всё забыл, старый дурак».</i>\n\n"
+            "Зоя суёт блокнот тебе в карман: «Держи. Пригодится».\n\n"
             "👦 С лестницы кричит Тимур. Ему 14 лет.\n"
             "«Дед! Там люди! Их много!»"
         ),
         image="cat.jpg",
+        item=NOTEBOOK,
         buttons=(Button("⚙️ Подойти к двери", "inspect"),),
     ),
     "inspect": Node(
@@ -109,7 +136,7 @@ NODES: dict[str, Node] = {
         ),
         image="barbell.jpg",
         audio=METAL,
-        buttons=(Button("👀 Кто там за дверью?", "door"),),
+        buttons=(Button("🚪 Выйти из подвала", "corridor"),),
     ),
     "scene_mind": Node(
         text=(
@@ -123,7 +150,286 @@ NODES: dict[str, Node] = {
             "<b>+1 ум.</b>"
         ),
         image="gym.jpg",
-        buttons=(Button("👀 Кто там за дверью?", "door"),),
+        buttons=(Button("🚪 Выйти из подвала", "corridor"),),
+    ),
+    "corridor": Node(
+        text=(
+            "🚶 <b>КОРИДОР ПОДВАЛА</b>\n\n"
+            "Ты выходишь в тёмный коридор. За спиной — зал, впереди — лестница.\n\n"
+            "В доме темно. Из щелей тянет холодом.\n"
+            "Где-то наверху скрипят половицы.\n\n"
+            "На столике у стены лежит фонарик.\n"
+            "Без него ступеньки не видно совсем.\n\n"
+            "<b>Что делаешь?</b>"
+        ),
+        image="gym.jpg",
+        buttons=(
+            Button("🔦 Взять фонарик", "corridor_light"),
+            Button("🌑 Идти в темноте", "corridor_dark"),
+        ),
+    ),
+    "corridor_light": Node(
+        text=(
+            "🔦 <b>ФОНАРИК В КАРМАНЕ</b>\n\n"
+            "Ты берёшь фонарик. Луч дрожит, но видно всё.\n\n"
+            "По стенам — детские рисунки. На одном нарисован\n"
+            "большой человек с гирей. Это ты.\n\n"
+            "Ты усмехаешься: «Сильный был».\n\n"
+            "<b>+фонарик.</b>"
+        ),
+        image="gym.jpg",
+        item=FLASHLIGHT,
+        minutes=-1,
+        buttons=(Button("🪜 Подняться наверх", "stairs"),),
+    ),
+    "corridor_dark": Node(
+        text=(
+            "🌑 <b>ТЫ ПОШЁЛ В ТЕМНОТЕ</b>\n\n"
+            "Ты делаешь шаг и больно бьёшься плечом о перила.\n"
+            "Потом наступаешь на что-то острое.\n\n"
+            "Приходится идти медленно, на ощупь.\n"
+            "Время уходит.\n\n"
+            "<b>−3 здоровье, −2 минуты.</b>"
+        ),
+        image="gym.jpg",
+        hp=-3,
+        minutes=-2,
+        buttons=(Button("🪜 Подняться наверх", "stairs"),),
+    ),
+    "stairs": Node(
+        text=(
+            "🪜 <b>ЛЕСТНИЦА</b>\n\n"
+            "Ступеньки крутые. Перила шатаются.\n\n"
+            "В кармане — блокнот Зои. Она просила его читать,\n"
+            "когда голова отказывает.\n\n"
+            "Наверху слышны голоса. Они всё ближе.\n\n"
+            "<b>Как поступишь?</b>"
+        ),
+        image="gym.jpg",
+        buttons=(
+            Button("📖 Заглянуть в блокнот", "memory_read", needs=NOTEBOOK),
+            Button("🏃 Бегом наверх", "stairs_fast"),
+            Button("🪜 Осторожно наверх", "upper_hall"),
+        ),
+    ),
+    "memory_read": Node(
+        text=(
+            "📖 <b>ТЫ ЧИТАЕШЬ БЛОКНОТ</b>\n\n"
+            "<i>«Ты Григорий. Тебе 93.\n"
+            "Ты не помнишь имя жены — а звали её Надя.\n"
+            "Она пекла пироги по воскресеньям.\n"
+            "Ты любил её больше жизни».</i>\n\n"
+            "Ты закрываешь глаза. На секунду вспыхивает кухня,\n"
+            "тёплый хлеб и смех.\n\n"
+            "<b>+2 память.</b>"
+        ),
+        image="cat.jpg",
+        memory=2,
+        minutes=-1,
+        buttons=(Button("🚶 Вперёд", "upper_hall"),),
+    ),
+    "stairs_fast": Node(
+        text=(
+            "🏃 <b>ТЫ ПОБЕЖАЛ</b>\n\n"
+            "Ты пытаешься бежать, как в тридцать лет.\n"
+            "Колени ноют. Сердце колотится.\n\n"
+            "Ты всё-таки успеваешь наверх — но спина просит пощады.\n\n"
+            "<b>−4 здоровье, −2 минуты.</b>"
+        ),
+        image="gym.jpg",
+        hp=-4,
+        minutes=-2,
+        buttons=(Button("🚶 Выйти в холл", "upper_hall"),),
+    ),
+    "upper_hall": Node(
+        text=(
+            "🏠 <b>ВЕРХНИЙ ХОЛЛ</b>\n\n"
+            "Ты на первом этаже. Тут темнее, чем в подвале.\n\n"
+            "Слева — комната Зои: дверь приоткрыта, пахнет лекарствами.\n"
+            "Справа — кухня: слышно, как гудит пустой холодильник.\n\n"
+            "Где-то наверху Тимур шепчет в рацию.\n\n"
+            "<b>Куда пойдёшь?</b>"
+        ),
+        image="door.jpg",
+        buttons=(
+            Button("🚪 Комната Зои", "room_zoi"),
+            Button("🍳 Кухня", "kitchen"),
+        ),
+    ),
+    "room_zoi": Node(
+        text=(
+            "🚪 <b>КОМНАТА ЗОИ</b>\n\n"
+            "Небольшая комната. Кровать, коляска, книги.\n\n"
+            "На столе — маленькая гантель. Зоя держала её под рукой\n"
+            "«для порядка».\n\n"
+            "Ты берёшь её. Тяжёлая.\n"
+            "На стене — фотография: молодая девушка смеётся.\n"
+            "Ты почему-то знаешь, как её звали.\n\n"
+            "<b>+гантель, +1 память.</b>"
+        ),
+        image="barbell.jpg",
+        item=DUMBBELL,
+        memory=1,
+        minutes=-1,
+        buttons=(Button("🚶 В коридор", "hallway2"),),
+    ),
+    "kitchen": Node(
+        text=(
+            "🍳 <b>КУХНЯ</b>\n\n"
+            "На плите — холодный чайник. На столе — хлеб.\n\n"
+            "Ты замечаешь связку ключей с биркой «кладовая».\n"
+            "Берёшь её в руку. Память подсказывает: кладовая в конце коридора.\n\n"
+            "На стене висит календарь. Сегодняшнее число обведено красным.\n\n"
+            "<b>+ключ.</b>"
+        ),
+        image="door.jpg",
+        item=KEY,
+        minutes=-1,
+        buttons=(Button("🚶 В коридор", "hallway2"),),
+    ),
+    "hallway2": Node(
+        text=(
+            "🚶 <b>КОРИДОР ВТОРОГО ЭТАЖА</b>\n\n"
+            "Коридор длинный. В конце — дверь с замком.\n"
+            "На двери табличка: «Кладовая».\n\n"
+            "Рядом — лестница на второй этаж.\n"
+            "Там слышен голос Мирона: он что-то бормочет про шахматы.\n\n"
+            "<b>Куда идёшь?</b>"
+        ),
+        image="door.jpg",
+        buttons=(
+            Button("🔓 Открыть кладовку", "shed", needs=KEY),
+            Button("🚶 Подняться наверх", "hall2"),
+        ),
+    ),
+    "shed": Node(
+        text=(
+            "🔓 <b>КЛАДОВКА</b>\n\n"
+            "Замок поддаётся. Внутри пыльно и тесно.\n\n"
+            "Ты находишь моток троса и железный крюк.\n"
+            "Рядом — старая гантель.\n\n"
+            "Мирон говорил: «Два хода лучше одного».\n"
+            "Из троса и гантели выйдет ловушка.\n\n"
+            "<b>+трос.</b>"
+        ),
+        image="barbell.jpg",
+        item=ROPE,
+        minutes=-1,
+        buttons=(Button("🚶 Наверх", "hall2"),),
+    ),
+    "hall2": Node(
+        text=(
+            "♟ <b>ВТОРОЙ ЭТАЖ</b>\n\n"
+            "В комнате отдыха сидит Мирон. Перед ним — шахматная доска.\n\n"
+            "«Гриша, садись. Задача простая: мат в два хода.\n"
+            "Решишь — подскажу, как снаружи перехитрить».\n\n"
+            "У окна Тимур крутит рацию.\n\n"
+            "<b>Чем займёшься?</b>"
+        ),
+        image="gym.jpg",
+        buttons=(
+            Button("♟ Сыграть с Мироном", "chess_intro"),
+            Button("📻 Проверить рацию", "radio"),
+        ),
+    ),
+    "chess_intro": Node(
+        text=(
+            "♟ <b>ЗАДАЧА МИРОНА</b>\n\n"
+            "На доске — белый король в ловушке.\n"
+            "Чёрных фигур мало, но они стоят точно.\n\n"
+            "«Какой фигурой ты закончишь партию?» — спрашивает Мирон.\n\n"
+            "Подсказка: «Думай на два хода вперёд».\n\n"
+            "<b>Твой ход:</b>"
+        ),
+        image="gym.jpg",
+        buttons=(
+            Button("♞ Ход конём", "chess_win"),
+            Button("♜ Ход ладьёй", "chess_wrong"),
+            Button("♛ Ход ферзём", "chess_wrong"),
+        ),
+    ),
+    "chess_wrong": Node(
+        text=(
+            "♟ <b>НЕ ТОТ ХОД</b>\n\n"
+            "Мирон качает головой: «Нет. Так ты только отдашь фигуру».\n\n"
+            "Ты сбиваешься, начинаешь заново. Время идёт.\n"
+            "Руки дрожат.\n\n"
+            "<b>−1 здоровье, −1 минута.</b>"
+        ),
+        image="gym.jpg",
+        hp=-1,
+        minutes=-1,
+        buttons=(Button("🔁 Попробовать снова", "chess_intro"),),
+    ),
+    "chess_win": Node(
+        text=(
+            "♞ <b>МАТ В ДВА ХОДА</b>\n\n"
+            "Конь прыгает через клетку. Мирон хлопает по столу:\n"
+            "«Вот! Вот так же и с дверью. Не ломай — обмани».\n\n"
+            "Он объясняет: «Если на лестнице поставить трос с гантелью,\n"
+            "они не пройдут. А ты встретишь их у двери».\n\n"
+            "<b>+1 память.</b>"
+        ),
+        image="gym.jpg",
+        memory=1,
+        minutes=-1,
+        buttons=(Button("📻 К рации", "radio"),),
+    ),
+    "radio": Node(
+        text=(
+            "📻 <b>РАЦИЯ</b>\n\n"
+            "Тимур передаёт рацию: «Дед, они говорят».\n\n"
+            "Из динамика: «…в доме не больше двух. Старики.\n"
+            "Один большой, но он с приветом».\n\n"
+            "Тимур смотрит на тебя: «Ответить?»\n\n"
+            "<b>Что делаешь?</b>"
+        ),
+        image="door.jpg",
+        buttons=(
+            Button("📡 Ответить по рации", "radio_talk"),
+            Button("🤫 Промолчать", "trap_prep"),
+        ),
+    ),
+    "radio_talk": Node(
+        text=(
+            "📡 <b>ТЫ ОТВЕЧАЕШЬ</b>\n\n"
+            "Ты берёшь рацию и говоришь медленно:\n"
+            "«Это Григорий. Я поднимал 180 килограммов».\n\n"
+            "В эфире тишина. Потом: «…ладно. Мы подумаем».\n\n"
+            "Ты не знаешь, помогло ли это. Но тебя услышали.\n\n"
+            "<b>+1 память, −2 минуты.</b>"
+        ),
+        image="door.jpg",
+        memory=1,
+        minutes=-2,
+        buttons=(Button("🚶 К двери", "trap_prep"),),
+    ),
+    "trap_prep": Node(
+        text=(
+            "🔧 <b>ПЕРЕД ДВЕРЬЮ</b>\n\n"
+            "Ты стоишь у лестницы. Снизу слышен шорох.\n\n"
+            "Мирон напоминает: «Трос и гантель. Ловушка. Два хода».\n\n"
+            "В руках у тебя всё, что нужно, если ты не забыл,\n"
+            "где лежит трос.\n\n"
+            "<b>Что делаешь?</b>"
+        ),
+        image="door.jpg",
+        buttons=(
+            Button("🔧 Собрать ловушку", "trap_built", needs=ROPE),
+            Button("🚪 Идти к двери", "door"),
+        ),
+    ),
+    "trap_built": Node(
+        text=(
+            "🔧 <b>ЛОВУШКА ГОТОВА</b>\n\n"
+            "Ты привязываешь трос к перилам, на конце — гантель.\n"
+            "Проверяешь: держит.\n\n"
+            "Теперь, если они пойдут наверх, ловушка их остановит.\n\n"
+            "<b>−3 минуты.</b>"
+        ),
+        image="barbell.jpg",
+        minutes=-3,
+        buttons=(Button("🚪 К двери", "door"),),
     ),
     "door": Node(
         text=(
@@ -148,6 +454,8 @@ NODES: dict[str, Node] = {
     # терминальные узлы: текст подставляется из ENDINGS по флагам
     "ending_open": Node(text="", image="door.jpg"),
     "ending_block": Node(text="", image="door.jpg"),
+    "ending_timeout": Node(text="", image="door.jpg"),
+    "ending_collapse": Node(text="", image="door.jpg"),
 }
 
 # узел -> флаг, который он выставляет
@@ -156,6 +464,9 @@ NODE_FLAGS: dict[str, str] = {
     "scene_mind": MIND,
     "ending_open": OPEN,
     "ending_block": BLOCK,
+    "trap_built": TRAP,
+    "ending_timeout": TIMEOUT,
+    "ending_collapse": COLLAPSE,
 }
 
 ENDINGS: dict[str, dict[str, str]] = {
@@ -227,6 +538,51 @@ ENDINGS: dict[str, dict[str, str]] = {
             "Все выжили. Даже ты: всё забыл, но ничего не испортил."
         ),
     },
+    "trap": {
+        "title": "КОНЦОВКА 5: «КАПКАН»",
+        "text": (
+            "Ты не открываешь дверь.\n"
+            "И не стоишь на месте.\n\n"
+            "Ты ждёшь на лестнице. Трос натянут, гантель висит над ступеньками.\n\n"
+            "Первый гость делает шаг — и ловушка с грохотом срабатывает.\n"
+            "Он отлетает назад. Второй роняет палку и кричит: «Тут западня!»\n\n"
+            "Голоса стихают. Они уходят.\n\n"
+            "Ты спускаешься к двери. Мальчик с рюкзаком ещё стоит снаружи.\n"
+            "Ты открываешь и говоришь: «Заходи. Я Григорий».\n\n"
+            "Мирон качает головой: «Мат на доске, мат на лестнице».\n\n"
+            "Ты не помнишь, как всё устроил.\n"
+            "Но ловушка помнит за тебя."
+        ),
+    },
+    "timeout": {
+        "title": "КОНЦОВКА 6: «ОНИ ВОШЛИ ПЕРВЫМИ»",
+        "text": (
+            "Ты слишком долго думал.\n\n"
+            "Пока ты перебирал ходы и вспоминал имена,\n"
+            "снаружи стихли голоса.\n\n"
+            "Дверь открылась сама. В проёме — фонарь.\n\n"
+            "Ты не успел ни спрятаться, ни приготовиться.\n\n"
+            "Зоя закрывает собой Тимура. Барсик шипит из-под стула.\n\n"
+            "Грабители забирают еду и уходят.\n"
+            "Никто не погиб. Но и защитить ты никого не успел.\n\n"
+            "В следующий раз думай быстрее."
+        ),
+    },
+    "collapse": {
+        "title": "КОНЦОВКА 7: «СЕРДЦЕ»",
+        "text": (
+            "Ты слишком много взял на себя.\n\n"
+            "Спина. Колени. Сердце.\n\n"
+            "Ты садишься на ступеньку и понимаешь, что не встанешь.\n\n"
+            "Зоя подъезжает на коляске и кладёт руку тебе на плечо:\n"
+            "«Гриша. Хватит. Ты и так сделал больше всех».\n\n"
+            "Ты слышишь, как Тимур кричит в рацию:\n"
+            "«Дед жив! Он просто устал!»\n\n"
+            "Ты закрываешь глаза.\n"
+            "В темноте — кухня, тёплый хлеб и смех Нади.\n\n"
+            "Ты всё-таки вспомнил её имя."
+        ),
+    },
 }
 
 
@@ -236,6 +592,12 @@ def ending(key: str) -> dict[str, str]:
 
 
 def ending_key(flags: set[str]) -> str:
+    if TIMEOUT in flags:
+        return "timeout"
+    if COLLAPSE in flags:
+        return "collapse"
+    if TRAP in flags and BLOCK in flags:
+        return "trap"
     first = FORCE if FORCE in flags else MIND
     second = OPEN if OPEN in flags else BLOCK
     return f"{first}/{second}"
@@ -254,25 +616,28 @@ def check() -> list[str]:
     reached: set[str] = set()
     combos: set[str] = set()
 
-    def walk(name: str, flags: frozenset[str]) -> None:
+    def walk(name: str, flags: frozenset[str], seen: set[tuple[str, frozenset[str]]]) -> None:
+        if (name, flags) in seen:
+            return  # цикл (шахматная мини-игра возвращает на ту же сцену)
+        seen.add((name, flags))
         node = NODES[name]
         reached.add(name)
         flag = NODE_FLAGS.get(name)
         if flag:
             flags = flags | {flag}
-            # scene_force/scene_mind выставляют флаг, но ведут дальше;
-            # ending_open/ending_block — терминальные, на них путь заканчивается
-            if flag in (OPEN, BLOCK):
+            # финальные узлы — терминальные, на них путь заканчивается
+            if flag in (OPEN, BLOCK, TIMEOUT, COLLAPSE):
                 combos.add(ending_key(set(flags)))
                 return
         for button in node.buttons:
-            walk(button.target, flags)
+            walk(button.target, flags, seen)
 
-    walk("start", frozenset())
-    missing = sorted(set(ENDINGS) - combos)
+    walk("start", frozenset(), set())
+    expected = set(ENDINGS) - DYNAMIC_ENDINGS
+    missing = sorted(expected - combos)
     if missing:
         problems.append(f"недостижимые концовки: {missing}")
-    unreachable = sorted(set(NODES) - reached)
+    unreachable = sorted(set(NODES) - reached - {"ending_timeout", "ending_collapse"})
     if unreachable:
         problems.append(f"недостижимые сцены: {unreachable}")
     return problems

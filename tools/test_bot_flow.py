@@ -1,8 +1,8 @@
-﻿"""Прогон квеста через настоящие хэндлеры бота без Telegram.
+"""Прогон квеста через настоящие хэндлеры бота без Telegram.
 
 Telegram заменяется заглушками, а кнопки нажимаются по их реальному
 callback_data, поэтому проверяется и сценарий, и сборка клавиатур, и
-отправка картинок/звуков.
+отправка картинок/звуков, и механики (предметы, здоровье, время, мини-игра).
 
 Запуск:  python tools/test_bot_flow.py
 """
@@ -81,6 +81,10 @@ class Player:
         self.bot = FakeBot()
         self.message = FakeMessage(user_id)
 
+    @property
+    def game(self):
+        return main.games[self.message.chat.id]
+
     async def start(self) -> None:
         await main.cmd_start(self.message, self.bot)
 
@@ -106,7 +110,9 @@ class Player:
         for text, data in buttons(self.message.last["markup"]):
             if text.startswith(label_start):
                 return await self.press(data)
-        raise AssertionError(f"на экране нет кнопки «{label_start}»: {buttons(self.message.last['markup'])}")
+        raise AssertionError(
+            f"на экране нет кнопки «{label_start}»: {buttons(self.message.last['markup'])}"
+        )
 
     async def restart(self) -> None:
         call = SimpleNamespace(
@@ -122,24 +128,44 @@ class Player:
         return self.message.last["text"] or ""
 
 
-async def play(force: bool, open_door: bool) -> Player:
-    player = Player(user_id=hash((force, open_door)) % 100000)
+async def play(force: bool, open_door: bool, trap: bool = False) -> Player:
+    """Проходит квест по короткому пути до выбранной концовки."""
+    player = Player(user_id=hash((force, open_door, trap)) % 100000)
     await player.start()
     assert [t for t, _ in buttons(player.message.last["markup"])] == ["▶️ Начать квест"]
     await player.press_text("▶️")
-    await player.press_text("🔥")          # start -> memory
-    await player.press_text("⚙️")          # memory -> inspect
+    assert "ГРИГОРИЙ ПЕТРОВИЧ" in player.text
+    await player.press_text("🔥")        # start -> memory
+    await player.press_text("⚙️")        # memory -> inspect
     await player.press_text("💪" if force else "🧠")   # ВЫБОР 1
-    await player.press_text("👀")          # -> door
-    await player.press_text("🔓" if open_door else "🚫")  # ВЫБОР 2
+    await player.press_text("🚪")        # scene -> corridor
+    await player.press_text("🔦")        # -> corridor_light
+    await player.press_text("🪜")        # -> stairs
+    await player.press_text("🪜")        # -> upper_hall
+    await player.press_text("🍳")        # -> kitchen (даёт ключ)
+    await player.press_text("🚶")        # -> hallway2
+    if trap:
+        await player.press_text("🔓")    # -> shed (даёт трос)
+        await player.press_text("🚶")    # -> hall2
+    else:
+        await player.press_text("🚶")    # -> hall2
+    await player.press_text("📻")        # -> radio
+    await player.press_text("🤫")        # -> trap_prep
+    if trap:
+        await player.press_text("🔧")    # -> trap_built
+        await player.press_text("🚪")    # -> door
+    else:
+        await player.press_text("🚪")    # -> door
+    await player.press_text("🔓" if open_door else "🚫")
     return player
 
 
 EXPECTED = {
-    (True, True): ("ДЕД МОРОЗ АПОКАЛИПСИСА", "1 из 4"),
-    (True, False): ("ПОСЛЕДНИЙ ПОДХОД", "2 из 4"),
-    (False, True): ("НАЙДЕННЫЙ", "3 из 4"),
-    (False, False): ("ШАХ И МАТ", "концовка 4 из 4"),
+    (True, True, False): ("ДЕД МОРОЗ АПОКАЛИПСИСА", "концовка 1 из 7"),
+    (True, False, False): ("ПОСЛЕДНИЙ ПОДХОД", "концовка 2 из 7"),
+    (False, True, False): ("НАЙДЕННЫЙ", "концовка 3 из 7"),
+    (False, False, False): ("ШАХ И МАТ", "концовка 4 из 7"),
+    (False, False, True): ("КАПКАН", "концовка 5 из 7"),
 }
 
 
@@ -147,13 +173,119 @@ async def run() -> int:
     for combo, (title, number) in EXPECTED.items():
         player = await play(*combo)
         assert title in player.text, f"{combo}: ожидалось «{title}», пришло:\n{player.text[:200]}"
-        assert number in player.text, f"{combo}: неверный номер концовки"
+        assert number in player.text, f"{combo}: неверный номер концовки:\n{player.text[:200]}"
         assert [t for t, _ in buttons(player.message.last["markup"])] == ["🔁 Пройти заново"]
         kinds = [c["kind"] for c in player.message.calls]
         assert kinds.count("photo") >= 5, f"{combo}: мало картинок — {kinds}"
         assert player.bot.audio_sent.count("heartbeat.ogg") == 2, combo
         assert "metal.ogg" in player.bot.audio_sent, combo
-        print(f"OK  {'сила' if combo[0] else 'голова':<7}+{'открыть' if combo[1] else 'защита':<9}{title}")
+        print(f"OK  {title}")
+
+    # механики: статы и инвентарь
+    player = await play(False, False, False)
+    assert player.game.hp == 10, player.game.hp
+    assert player.game.time < 30, "время не уменьшалось"
+    assert "ключ" in player.game.items
+    assert not player.game.flags & {"timeout", "collapse"}
+    print("OK  здоровье, время и предметы работают")
+
+    # ключ и трос: гейтинг кнопок
+    player = Player(user_id=555001)
+    await player.start()
+    await player.press_text("▶️")
+    await player.press_text("🔥")
+    await player.press_text("⚙️")
+    await player.press_text("🧠")
+    await player.press_text("🚪")
+    await player.press_text("🔦")
+    await player.press_text("🪜")
+    labels = [t for t, _ in buttons(player.message.last["markup"])]
+    assert any(t.startswith("📖") for t in labels), "блокнот Зои не дал новую кнопку"
+    await player.press_text("🪜")
+    await player.press_text("🍳")
+    await player.press_text("🚶")
+    labels = [t for t, _ in buttons(player.message.last["markup"])]
+    assert any(t.startswith("🔓") for t in labels), "ключ не открыл кладовку"
+    print("OK  предметы открывают новые кнопки")
+
+    # шахматная мини-игра: неверный ход бьёт по здоровью, верный даёт память
+    player = Player(user_id=555002)
+    await player.start()
+    await player.press_text("▶️")
+    await player.press_text("🔥")
+    await player.press_text("⚙️")
+    await player.press_text("🧠")
+    await player.press_text("🚪")
+    await player.press_text("🔦")
+    await player.press_text("🪜")
+    await player.press_text("🪜")
+    await player.press_text("🍳")
+    await player.press_text("🚶")
+    await player.press_text("🚶")
+    await player.press_text("♟")
+    hp_before = player.game.hp
+    await player.press_text("♛")         # неверный ход
+    assert player.game.hp == hp_before - 1, "неверный ход не снял здоровье"
+    assert "НЕ ТОТ ХОД" in player.text
+    await player.press_text("🔁")
+    mem_before = player.game.memory
+    await player.press_text("♞")         # верный ход
+    assert player.game.memory > mem_before, "верный ход не добавил память"
+    assert "МАТ В ДВА ХОДА" in player.text
+    print("OK  шахматная мини-игра: ошибка стоит здоровья, победа даёт память")
+
+    # таймаут: много неверных ходов в шахматы — время кончается
+    player = Player(user_id=555003)
+    await player.start()
+    await player.press_text("▶️")
+    await player.press_text("🔥")
+    await player.press_text("⚙️")
+    await player.press_text("🧠")
+    await player.press_text("🚪")
+    await player.press_text("🔦")
+    await player.press_text("🪜")
+    await player.press_text("🪜")
+    await player.press_text("🍳")
+    await player.press_text("🚶")
+    await player.press_text("🚶")
+    await player.press_text("♟")
+    for _ in range(20):
+        if "ОНИ ВОШЛИ ПЕРВЫМИ" in player.text:
+            break
+        await player.press_text("♛")
+        if "ОНИ ВОШЛИ ПЕРВЫМИ" in player.text:
+            break
+        await player.press_text("🔁")
+    assert "ОНИ ВОШЛИ ПЕРВЫМИ" in player.text, "таймаут не сработал"
+    assert "концовка 6 из 7" in player.text
+    print("OK  таймаут: время вышло — концовка «Они вошли первыми»")
+
+    # коллапс: тёмный коридор + бег по лестнице + неверные ходы
+    player = Player(user_id=555004)
+    await player.start()
+    await player.press_text("▶️")
+    await player.press_text("🔥")
+    await player.press_text("⚙️")
+    await player.press_text("🧠")
+    await player.press_text("🚪")
+    await player.press_text("🌑")
+    await player.press_text("🪜")
+    await player.press_text("🏃")
+    await player.press_text("🚶")
+    await player.press_text("🍳")
+    await player.press_text("🚶")
+    await player.press_text("🚶")
+    await player.press_text("♟")
+    for _ in range(10):
+        if "СЕРДЦЕ" in player.text:
+            break
+        await player.press_text("♜")
+        if "СЕРДЦЕ" in player.text:
+            break
+        await player.press_text("🔁")
+    assert "СЕРДЦЕ" in player.text, "коллапс не сработал"
+    assert "концовка 7 из 7" in player.text
+    print("OK  коллапс: здоровье кончилось — концовка «Сердце»")
 
     # финал: подписи и файлы непустые (в кэше имя приходит как cached:<файл>)
     for entry in player.message.calls:
@@ -169,16 +301,26 @@ async def run() -> int:
     )
     assert len(player.bot.audio_replies) == len(player.bot.audio_sent)
 
-    # перезапуск очищает флаги: restart сразу присылает первую сцену
+    # перезапуск очищает состояние: restart сразу присылает первую сцену
     player = await play(True, True)
     await player.restart()
     assert "ГРИГОРИЙ ПЕТРОВИЧ" in player.text, "после рестарта нет первой сцены"
+    assert player.game.hp == 10 and player.game.time == 30 and not player.game.items
     await player.press_text("🔥")
     await player.press_text("⚙️")
     await player.press_text("🧠")
-    await player.press_text("👀")
+    await player.press_text("🚪")
+    await player.press_text("🔦")
+    await player.press_text("🪜")
+    await player.press_text("🪜")
+    await player.press_text("🍳")
+    await player.press_text("🚶")
+    await player.press_text("🚶")
+    await player.press_text("📻")
+    await player.press_text("🤫")
+    await player.press_text("🚪")
     await player.press_text("🚫")
-    assert "концовка 4 из 4" in player.text, "после рестарта остались старые флаги"
+    assert "концовка 4 из 7" in player.text, "после рестарта остались старые флаги"
 
     # битый callback не роняет бота и не открывает чужую сцену
     alerts = await player.press("go:неттакой:0")
@@ -194,17 +336,19 @@ async def run() -> int:
     assert "ГРИГОРИЙ ПЕТРОВИЧ" in player.text
     assert not player.bot.audio_sent
 
-    # справка и авторы
+    # справка, статус и авторы
     await main.cmd_help(player.message)
+    assert "7 разных финалов" in player.message.last["text"]
+    await main.cmd_status(player.message)
+    assert "Здоровье" in player.message.last["text"]
     await main.cmd_credits(player.message)
-    assert "Как играть" in player.text or "Как играть" in player.message.calls[-2]["text"]
     assert "Wikimedia" in player.text
 
     # картинки всех сцен на месте
     missing = [n for n in (NODES[k].image for k in NODES) if n and not media(n)]
     assert not missing, f"нет файлов: {missing}"
 
-    print("\nВсе 4 концовки, рестарт, битые кнопки и ошибки отправки — в порядке.")
+    print("\nВсе 7 концовок, механики, рестарт, битые кнопки и ошибки отправки — в порядке.")
     return 0
 
 
