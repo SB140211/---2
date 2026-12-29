@@ -99,9 +99,9 @@ Start Command: `python -m bot.main`, Health Check Path: `/health`.
 1. **Внутренний keep-alive** — бот сам раз в 10 минут запрашивает свой `/health`
    (настраивается `KEEPALIVE_MIN`, по умолчанию 10; `0` — выключить).
 2. **Внешний пинг через GitHub Actions** — `.github/workflows/keepalive.yml`
-   раз в 10 минут дергает `APP_URL/health`. Включите: Settings → Secrets and
-   variables → Actions → Variables → новая переменная `APP_URL` =
-   `https://<ваш-сервис>.onrender.com`.
+   раз в 10 минут дергает `APP_URL/health`. Адрес по умолчанию —
+   `https://iron-grandpa-bot.onrender.com`; переопределяется переменной репозитория
+   `APP_URL` (Settings → Secrets and variables → Actions → Variables).
 
 Если оба механизма не сработали (сервис всё равно уснул) — см. раздел выше.
 

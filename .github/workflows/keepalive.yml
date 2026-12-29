@@ -1,8 +1,9 @@
 name: Keep-alive
 
 # Внешний пинг сервиса на Render, чтобы он не засыпал.
-# В настройках репозитория (Settings → Secrets and variables → Actions → Variables)
-# создайте переменную APP_URL = https://<ваш-сервис>.onrender.com
+# Адрес берётся из переменной репозитория APP_URL, а если она не задана —
+# используется адрес по умолчанию (iron-grandpa-bot.onrender.com).
+# Задать/поменять: Settings → Secrets and variables → Actions → Variables.
 on:
   schedule:
     - cron: "*/10 * * * *"
@@ -16,8 +17,12 @@ jobs:
         env:
           APP_URL: ${{ vars.APP_URL }}
         run: |
-          if [ -z "$APP_URL" ]; then
-            echo "APP_URL не задан — пропускаю пинг"
-            exit 0
-          fi
-          curl -fsS --max-time 30 "$APP_URL/health" || echo "Сервис не ответил (возможно, просыпается)"
+          URL="${APP_URL:-https://iron-grandpa-bot.onrender.com}"
+          echo "Ping $URL/health"
+          for attempt in 1 2 3; do
+            code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 60 "$URL/health" || true)
+            echo "attempt $attempt -> HTTP $code"
+            if [ "$code" = "200" ]; then exit 0; fi
+            sleep 10
+          done
+          echo "Сервис не ответил (возможно, просыпается)"

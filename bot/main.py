@@ -330,7 +330,7 @@ async def register_webhook(bot: Bot, url: str) -> None:
             await bot.set_webhook(
                 url,
                 secret_token=WEBHOOK_SECRET or None,
-                drop_pending_updates=True,
+                drop_pending_updates=False,
             )
             log.info("Бот запущен через webhook: %s", url)
             return
