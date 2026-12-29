@@ -1,9 +1,14 @@
 """Telegram-бот квеста «Железный дед».
 
-Запуск:
+Запуск локально (polling):
     1) pip install -r requirements.txt
     2) получить токен у @BotFather и положить в .env: BOT_TOKEN=123:ABC
-    3) python bot/main.py
+    3) python -m bot.main  (или python bot/main.py)
+
+Запуск на Render (webhook):
+    задать в Environment переменные BOT_TOKEN, WEBHOOK_URL (и при желании
+    WEBHOOK_SECRET), затем python -m bot.main — поднимется HTTP-сервер
+    с /health и /webhook.
 """
 
 from __future__ import annotations
@@ -12,6 +17,12 @@ import asyncio
 import contextlib
 import logging
 import sys
+from pathlib import Path
+
+# Позволяет запускать файл как скрипт (python bot/main.py) и как модуль (python -m bot.main).
+_BOT_DIR = str(Path(__file__).resolve().parent)
+if _BOT_DIR not in sys.path:
+    sys.path.insert(0, _BOT_DIR)
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
@@ -25,10 +36,13 @@ from aiogram.types import (
     Message,
     ReplyParameters,
 )
-from config import IDLE_TIMEOUT_MIN, TOKEN, media
+from aiohttp import web
+
+from config import HOST, IDLE_TIMEOUT_MIN, PORT, TOKEN, WEBHOOK_SECRET, WEBHOOK_URL, media
 from game import Game, callback
 from idle import IdleTimer, run_watchdog
 from story import NODES, check
+from web import create_app
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("iron-grandpa")
@@ -232,23 +246,11 @@ async def go_idle(bot: Bot, dp: Dispatcher) -> None:
         await dp.stop_polling()
 
 
-async def run() -> None:
-    """Запускает бота со сторожем простоя."""
-    if not TOKEN:
-        raise SystemExit("Нет токена: положи BOT_TOKEN=... в файл .env рядом с ботом")
-
-    problems = check()
-    if problems:
-        raise SystemExit("Сценарий сломан:\n  " + "\n  ".join(problems))
-
+async def run_polling(bot: Bot, dp: Dispatcher) -> None:
+    """Локальный режим: бот сам опрашивает Telegram (polling)."""
     timeout = IDLE_TIMEOUT_MIN * 60
     timer.timeout = timeout
     timer.touch()
-
-    bot = Bot(TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    dp = Dispatcher()
-    dp.include_router(router)
-    log.info("Бот запущен")
 
     watchdog: asyncio.Task | None = None
     if timeout > 0:
@@ -269,9 +271,61 @@ async def run() -> None:
             watchdog.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await watchdog
-        await bot.session.close()
     if watchdog and timer.remaining() <= 0:
         log.info("Бот выключен сторожем простоя — процесс завершается")
+
+
+async def run_webhook(bot: Bot, dp: Dispatcher) -> None:
+    """Режим хостинга (Render): бот принимает апдейты по HTTP."""
+    webhook_path = "/webhook"
+    url = WEBHOOK_URL + webhook_path
+    if WEBHOOK_URL.startswith("http://"):
+        log.warning(
+            "WEBHOOK_URL должен начинаться с https:// — Telegram не примет http"
+        )
+
+    app = create_app(feed_update=dp.feed_webhook_update, secret=WEBHOOK_SECRET)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, HOST, PORT)
+    await site.start()
+    log.info("HTTP-сервер слушает %s:%s", HOST, PORT)
+
+    await bot.set_webhook(
+        url,
+        secret_token=WEBHOOK_SECRET or None,
+        drop_pending_updates=True,
+    )
+    log.info("Бот запущен через webhook: %s", url)
+
+    try:
+        await asyncio.Event().wait()
+    finally:
+        with contextlib.suppress(Exception):
+            await bot.delete_webhook()
+        await runner.cleanup()
+
+
+async def run() -> None:
+    """Запускает бота: webhook, если задан WEBHOOK_URL, иначе polling."""
+    if not TOKEN:
+        raise SystemExit("Нет токена: положи BOT_TOKEN=... в файл .env рядом с ботом")
+
+    problems = check()
+    if problems:
+        raise SystemExit("Сценарий сломан:\n  " + "\n  ".join(problems))
+
+    bot = Bot(TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    dp = Dispatcher()
+    dp.include_router(router)
+    log.info("Бот запущен")
+    try:
+        if WEBHOOK_URL:
+            await run_webhook(bot, dp)
+        else:
+            await run_polling(bot, dp)
+    finally:
+        await bot.session.close()
 
 
 if __name__ == "__main__":

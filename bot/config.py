@@ -1,7 +1,7 @@
-"""Настройки бота: токен и пути к медиа.
+"""Настройки бота: токен, режим работы и пути к медиа.
 
-Токен берётся из переменной окружения BOT_TOKEN или из файла .env
-рядом с ботом. Файл .env в .gitignore, поэтому на GitHub он не попадёт.
+Все настройки читаются из переменных окружения. На хостинге (Render)
+их задают в панели Environment, локально — в файле .env рядом с ботом.
 """
 
 from __future__ import annotations
@@ -19,12 +19,42 @@ try:  # python-dotenv не обязателен
 except ImportError:  # pragma: no cover
     pass
 
-TOKEN = os.getenv("BOT_TOKEN", "").strip()
+
+def _env(name: str, default: str = "") -> str:
+    return (os.getenv(name) or default).strip()
+
+
+def _port() -> int:
+    """Render сам передаёт нужный порт в переменной PORT."""
+    try:
+        return int(_env("PORT", "8080"))
+    except ValueError:
+        return 8080
+
+
+# Токен от @BotFather.
+TOKEN = _env("BOT_TOKEN")
+
+# Внешний URL приложения на Render, например https://iron-grandpa.onrender.com.
+# Если он задан — бот работает через webhook (HTTP-сервер), иначе — через polling.
+WEBHOOK_URL = _env("WEBHOOK_URL").rstrip("/")
+
+# Секретная строка для проверки заголовка X-Telegram-Bot-Api-Secret-Token.
+# Если пустая — заголовок не проверяется.
+WEBHOOK_SECRET = _env("WEBHOOK_SECRET")
+
+# Адрес и порт HTTP-сервера (0.0.0.0 нужен, чтобы Render мог достучаться).
+HOST = _env("HOST", "0.0.0.0")
+PORT = _port()
 
 # Через сколько минут без единого апдейта бот выключается.
 # Любое сообщение, нажатие кнопки или /ping сбрасывает таймер.
 # 0 (или отрицательное число) — сторож выключен, бот работает бесконечно.
-IDLE_TIMEOUT_MIN = float(os.getenv("IDLE_TIMEOUT_MIN", "15"))
+# На Render этот сторож включать не нужно: там бот и так работает постоянно.
+try:
+    IDLE_TIMEOUT_MIN = float(_env("IDLE_TIMEOUT_MIN", "15"))
+except ValueError:
+    IDLE_TIMEOUT_MIN = 15.0
 
 
 def media(name: str | None) -> Path | None:
