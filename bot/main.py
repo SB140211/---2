@@ -330,7 +330,10 @@ async def run_webhook(bot: Bot, dp: Dispatcher) -> None:
             "WEBHOOK_URL должен начинаться с https:// — Telegram не примет http"
         )
 
-    app = create_app(feed_update=dp.feed_webhook_update, secret=WEBHOOK_SECRET)
+    app = create_app(
+        feed_update=lambda update: dp.feed_webhook_update(bot, update),
+        secret=WEBHOOK_SECRET,
+    )
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, HOST, PORT)

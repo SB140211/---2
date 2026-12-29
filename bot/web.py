@@ -46,7 +46,10 @@ def create_app(*, feed_update: Any, secret: str = "") -> web.Application:
         except Exception:  # noqa: BLE001 — битый JSON не должен ронять сервер
             return web.Response(status=400, text="bad request")
         # Telegram ждёт быстрый 200 OK; обработка идёт в фоне.
-        spawn(feed_update(update))
+        try:
+            spawn(feed_update(update))
+        except Exception as exc:  # noqa: BLE001
+            log.error("Не удалось запустить обработку апдейта: %s", exc)
         return web.Response(text="ok")
 
     app.router.add_get("/", health)
